@@ -8,6 +8,7 @@ import type { CodeBuddyCredential } from '../src/auth.ts'
 import type { CodeBuddyCredits } from '../src/upstream.ts'
 import {
   codeBuddyCheckInHandler,
+  codeBuddyAutoCheckInPreferenceHandler,
   codeBuddyDockPreferenceHandler,
   codeBuddyStatusHandler,
   codeBuddyWebStatus,
@@ -21,6 +22,7 @@ import {
 import {
   CODEBUDDY_CHECKIN_PATH,
   CODEBUDDY_DOCK_PREFERENCE_PATH,
+  CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH,
   CODEBUDDY_STATUS_PATH,
   CODEBUDDY_LOGIN_START_PATH,
   CODEBUDDY_LOGIN_POLL_PATH,
@@ -310,6 +312,127 @@ describe('dock preference route', () => {
     })
     expect(response.status).toBe(403)
     expect(response.body).toContain('request-not-trusted')
+  })
+})
+
+describe('auto check-in preference route', () => {
+  /** Raw POST to the check-in-preference route with full header control. */
+  function requestPreference(options: {
+    port: number
+    method: string
+    headers: Record<string, string>
+    body?: string
+  }): Promise<{ status: number, body: string }> {
+    return new Promise((resolve, reject) => {
+      const outgoing = request({
+        host: '127.0.0.1',
+        port: options.port,
+        method: options.method,
+        path: CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH,
+        headers: options.headers,
+      }, (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () => resolve({
+          status: res.statusCode ?? 0,
+          body: Buffer.concat(chunks).toString('utf8'),
+        }))
+      })
+      outgoing.on('error', reject)
+      outgoing.end(options.body ?? '')
+    })
+  }
+
+  async function startPreferenceServer(
+    write: CodeBuddyStatusRouteOptions['setAutoCheckIn'],
+  ): Promise<number> {
+    const deps: CodeBuddyStatusRouteOptions = {
+      store: { resolve: async () => undefined } as unknown as CodeBuddyCredentialStore,
+      client: { fetchCredits: async () => ({ total: 0, accounts: [] }) },
+      models: () => [],
+      ...write === undefined ? {} : { setAutoCheckIn: write },
+    }
+    const server = createServer(codeBuddyAutoCheckInPreferenceHandler(deps))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    CLEANUP.push(() => new Promise<void>(resolve => server.close(() => resolve())))
+    return port
+  }
+
+  const jsonHeaders = (port: number): Record<string, string> => ({
+    host: `127.0.0.1:${String(port)}`,
+    origin: `http://127.0.0.1:${String(port)}`,
+    'content-type': 'application/json',
+  })
+
+  it('persists the value and echoes it back', async () => {
+    const seen: boolean[] = []
+    const port = await startPreferenceServer(async (value) => {
+      seen.push(value)
+      return true
+    })
+    const response = await requestPreference({
+      port, method: 'POST', headers: jsonHeaders(port),
+      body: JSON.stringify({ autoCheckIn: false }),
+    })
+    expect(response.status).toBe(200)
+    expect(JSON.parse(response.body)).toEqual({ autoCheckIn: false })
+    expect(seen).toEqual([false])
+  })
+
+  it('refuses a non-boolean payload without calling the writer', async () => {
+    let called = false
+    const port = await startPreferenceServer(async () => {
+      called = true
+      return true
+    })
+    const response = await requestPreference({
+      port, method: 'POST', headers: jsonHeaders(port),
+      body: JSON.stringify({ autoCheckIn: 'off' }),
+    })
+    expect(response.status).toBe(400)
+    expect(called).toBe(false)
+  })
+
+  it('answers 501 when no settings provider is attached', async () => {
+    const port = await startPreferenceServer(undefined)
+    const response = await requestPreference({
+      port, method: 'POST', headers: jsonHeaders(port),
+      body: JSON.stringify({ autoCheckIn: true }),
+    })
+    expect(response.status).toBe(501)
+  })
+
+  it('accepts a POST without an Origin header (DSH Desktop strips it)', async () => {
+    const seen: boolean[] = []
+    const port = await startPreferenceServer(async (value) => {
+      seen.push(value)
+      return true
+    })
+    const response = await requestPreference({
+      port, method: 'POST',
+      headers: { host: `127.0.0.1:${String(port)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ autoCheckIn: true }),
+    })
+    expect(response.status).toBe(200)
+    expect(seen).toEqual([true])
+  })
+
+  it('drops a POST whose Origin is not loopback', async () => {
+    const port = await startPreferenceServer(async () => true)
+    const response = await requestPreference({
+      port, method: 'POST',
+      headers: { host: `127.0.0.1:${String(port)}`, origin: 'https://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify({ autoCheckIn: true }),
+    })
+    expect(response.status).toBe(403)
+    expect(response.body).toContain('request-not-trusted')
+  })
+
+  it('answers 405 for a non-POST method', async () => {
+    const port = await startPreferenceServer(async () => true)
+    const response = await requestPreference({ port, method: 'GET', headers: jsonHeaders(port) })
+    expect(response.status).toBe(405)
   })
 })
 

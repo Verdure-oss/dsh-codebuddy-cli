@@ -22,6 +22,7 @@ import { generateAccountId, parseOAuthRegion } from './oauth.ts'
 import type { OAuthRegion } from './oauth.ts'
 import {
   CODEBUDDY_CHECKIN_PATH,
+  CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH,
   CODEBUDDY_DOCK_PREFERENCE_PATH,
   CODEBUDDY_MODELS_PATH,
   CODEBUDDY_STATUS_PATH,
@@ -55,6 +56,7 @@ export {
   CODEBUDDY_MODELS_PATH,
   CODEBUDDY_STATUS_PATH,
   CODEBUDDY_CHECKIN_PATH,
+  CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH,
   CODEBUDDY_LOGIN_START_PATH,
   CODEBUDDY_LOGIN_POLL_PATH,
   CODEBUDDY_SWITCH_ACCOUNT_PATH,
@@ -97,6 +99,13 @@ export interface CodeBuddyStatusRouteOptions {
   showDockOnOtherProviders?: () => boolean | undefined
   /** Persist the dock visibility preference; false when no settings provider is attached. */
   setShowDockOnOtherProviders?: (value: boolean) => Promise<boolean>
+  /**
+   * Read the automatic daily check-in preference. Undefined means "no opinion"
+   * (an older Host), which the card renders as the plugin default (on).
+   */
+  autoCheckIn?: () => boolean | undefined
+  /** Persist the automatic check-in preference; false when it cannot be saved. */
+  setAutoCheckIn?: (value: boolean) => Promise<boolean>
   /** Whether a settings provider is attached and could accept a write. */
   settingsWritable?: () => boolean
   /**
@@ -337,6 +346,20 @@ export async function withAccounts(
     }
   }
   status = withDockPreference(status)
+  // The auto check-in switch is likewise a plain configuration read, and it is
+  // attached before the account-store early return for the same reason: a host
+  // that follows the CLI's sign-in has no stored account yet still runs the
+  // timer, so the card must be able to show and toggle it.
+  if (status.status !== 'error') {
+    const autoCheckIn = deps.autoCheckIn?.()
+    if (autoCheckIn !== undefined) {
+      status = {
+        ...status,
+        autoCheckIn,
+        autoCheckInWritable: deps.setAutoCheckIn !== undefined && (deps.settingsWritable?.() ?? false),
+      }
+    }
+  }
   if (deps.accountStore === undefined) return status
   // The error branch carries no account fields in its shape; only the
   // signed-in / signed-out document kinds carry the optional `accounts`.
@@ -607,6 +630,54 @@ export function codeBuddyDockPreferenceHandler(
 }
 
 /**
+ * The auto check-in preference write handler.
+ *
+ * Same strict gate as the other state-changing routes: POST only, loopback Host
+ * and a mandatory loopback `Origin`, JSON content type. Turning this off does
+ * not cancel a check-in already made today; it stops the next one, which is what
+ * the switch promises.
+ */
+export function codeBuddyAutoCheckInPreferenceHandler(
+  deps: CodeBuddyStatusRouteOptions,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  return async (req, res) => {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method not allowed' })
+      return
+    }
+    if (!checkLoopbackPost(req, res)) return
+    const write = deps.setAutoCheckIn
+    if (write === undefined) {
+      json(res, 501, { error: 'settings-not-writable' })
+      return
+    }
+    try {
+      let body: unknown
+      try {
+        body = JSON.parse(await readBody(req))
+      } catch {
+        json(res, 400, { error: 'expected {"autoCheckIn": boolean}' })
+        return
+      }
+      const value = (body as { autoCheckIn?: unknown } | null)?.autoCheckIn
+      if (typeof value !== 'boolean') {
+        json(res, 400, { error: 'expected {"autoCheckIn": boolean}' })
+        return
+      }
+      if (!await write(value)) {
+        json(res, 501, { error: 'settings-not-writable' })
+        return
+      }
+      // Answer with the persisted value so the card re-seeds from the Host
+      // instead of trusting its own optimistic state.
+      json(res, 200, { autoCheckIn: value })
+    } catch (error: unknown) {
+      json(res, 500, { error: safeMessage(error) })
+    }
+  }
+}
+
+/**
  * The daily check-in write handler.
  *
  * Same strict gate as the enabled-model write: POST only, loopback Host, a
@@ -694,6 +765,11 @@ export function registerCodeBuddyStatusRoute(ctx: Context, deps: CodeBuddyStatus
       path: CODEBUDDY_DOCK_PREFERENCE_PATH,
       handler: codeBuddyDockPreferenceHandler(deps),
     })
+    const disposeCheckInPreference = ctx.webServer.register({
+      kind: 'exact',
+      path: CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH,
+      handler: codeBuddyAutoCheckInPreferenceHandler(deps),
+    })
     const disposeCheckIn = ctx.webServer.register({
       kind: 'exact',
       path: CODEBUDDY_CHECKIN_PATH,
@@ -733,6 +809,7 @@ export function registerCodeBuddyStatusRoute(ctx: Context, deps: CodeBuddyStatus
       dispose()
       disposeModels()
       disposeDockPreference()
+      disposeCheckInPreference()
       disposeCheckIn()
       disposeLoginStart()
       disposeLoginPoll()

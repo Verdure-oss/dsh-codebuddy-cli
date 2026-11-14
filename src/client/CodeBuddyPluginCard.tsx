@@ -12,6 +12,7 @@ import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primit
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
 import {
+  CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH,
   CODEBUDDY_DOCK_PREFERENCE_PATH,
   CODEBUDDY_MODELS_PATH,
   CODEBUDDY_STATUS_PATH,
@@ -291,9 +292,98 @@ function DockPreference({ value, writable, onSaved, t }: {
   /** Ask the card to re-read the status document after a landed write. */
   onSaved?: () => void
   t: CodeBuddyPluginCardInjected['t']
+}): React.ReactNode {  return (
+    <TogglePreference
+      endpoint={CODEBUDDY_DOCK_PREFERENCE_PATH}
+      field="showDockOnOtherProviders"
+      // An untouched install keeps the row, matching the schema default.
+      value={value}
+      fallback
+      writable={writable}
+      onSaved={onSaved}
+      t={t}
+      heading={t('dockPreferenceHeading')}
+      label={t('dockPreferenceLabel')}
+      hint={t('dockPreferenceHint')}
+      readOnly={t('dockPreferenceReadOnly')}
+      savingText={t('dockPreferenceSaving')}
+      savedText={t('dockPreferenceSaved')}
+      failedText={(message) => t('dockPreferenceSaveFailed', { message })}
+    />
+  )
+}
+
+/**
+ * The automatic daily check-in switch.
+ *
+ * The CN site grants credits once per calendar day; pressing the button daily is
+ * the part people forget. The timer on the Host claims the day on its own, and
+ * this switch is how an operator turns that off — it stops future check-ins and
+ * leaves one already made today alone, which is what the wording promises.
+ */
+function AutoCheckInPreference({ value, writable, onSaved, t }: {
+  /** Host value; undefined means the document predates the switch. */
+  value: boolean | undefined
+  writable: boolean
+  /** Ask the card to re-read the status document after a landed write. */
+  onSaved?: () => void
+  t: CodeBuddyPluginCardInjected['t']
 }): React.ReactNode {
-  // An untouched install keeps the row, matching the schema default.
-  const host = value ?? true
+  return (
+    <TogglePreference
+      endpoint={CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH}
+      field="autoCheckIn"
+      value={value}
+      // An untouched install checks in automatically, matching the schema default.
+      fallback
+      writable={writable}
+      onSaved={onSaved}
+      t={t}
+      heading={t('autoCheckInHeading')}
+      label={t('autoCheckInLabel')}
+      hint={t('autoCheckInHint')}
+      readOnly={t('autoCheckInReadOnly')}
+      savingText={t('dockPreferenceSaving')}
+      savedText={t('dockPreferenceSaved')}
+      failedText={(message) => t('autoCheckInSaveFailed', { message })}
+    />
+  )
+}
+
+/**
+ * One persisted boolean rendered as a checkbox that writes through the Host.
+ *
+ * Both switches behave identically — optimistic flip, re-seed from the Host's
+ * answer rather than from the local guess, and re-seed again when the polled
+ * document changes under the card — so the behaviour lives here once and the two
+ * callers differ only in endpoint, field, and copy.
+ */
+function TogglePreference({ endpoint, field, value, fallback, writable, onSaved, t, heading, label, hint, readOnly, savingText, savedText, failedText }: {
+  /** Plugin-owned route that persists the field. */
+  endpoint: string
+  /** Request/response field name. */
+  field: string
+  /** Host value; undefined means the document predates the switch. */
+  value: boolean | undefined
+  /** What an absent value means. */
+  fallback: boolean
+  writable: boolean
+  /**
+   * Called after a landed write. Required but nullable: the project compiles
+   * with `exactOptionalPropertyTypes`, so an optional prop cannot be handed an
+   * explicitly undefined value at the call site.
+   */
+  onSaved: (() => void) | undefined
+  t: CodeBuddyPluginCardInjected['t']
+  heading: string
+  label: string
+  hint: string
+  readOnly: string
+  savingText: string
+  savedText: string
+  failedText: (message: string) => string
+}): React.ReactNode {
+  const host = value ?? fallback
   const [checked, setChecked] = useState(host)
   const [seeded, setSeeded] = useState(host)
   const [saving, setSaving] = useState(false)
@@ -313,11 +403,11 @@ function DockPreference({ value, writable, onSaved, t }: {
     setSaved(false)
     setError(undefined)
     try {
-      const response = await fetch(CODEBUDDY_DOCK_PREFERENCE_PATH, {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ showDockOnOtherProviders: next }),
+        body: JSON.stringify({ [field]: next }),
       })
       if (!response.ok) {
         const detail: unknown = await response.json().catch(() => undefined)
@@ -328,7 +418,7 @@ function DockPreference({ value, writable, onSaved, t }: {
       }
       // Re-seed from the answer rather than trusting the optimistic flip.
       const body: unknown = await response.json().catch(() => undefined)
-      const landed = (body as { showDockOnOtherProviders?: unknown } | undefined)?.showDockOnOtherProviders
+      const landed = (body as Record<string, unknown> | undefined)?.[field]
       if (typeof landed === 'boolean') {
         setChecked(landed)
         setSeeded(landed)
@@ -345,7 +435,7 @@ function DockPreference({ value, writable, onSaved, t }: {
 
   return (
     <div className={css.quotaList} style={{ marginBottom: 16 }}>
-      <h3 style={quotaTitleStyle}>{t('dockPreferenceHeading')}</h3>
+      <h3 style={quotaTitleStyle}>{heading}</h3>
       <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: writable ? 'pointer' : 'default' }}>
         <input
           type="checkbox"
@@ -355,14 +445,14 @@ function DockPreference({ value, writable, onSaved, t }: {
           style={{ marginTop: 2 }}
         />
         <span>
-          {t('dockPreferenceLabel')}
-          {saving ? <span className={css.bodyText}> {t('dockPreferenceSaving')}</span> : null}
-          {saved && !saving ? <span className={css.bodyText}> {t('dockPreferenceSaved')}</span> : null}
+          {label}
+          {saving ? <span className={css.bodyText}> {savingText}</span> : null}
+          {saved && !saving ? <span className={css.bodyText}> {savedText}</span> : null}
         </span>
       </label>
-      <p className={css.bodyText}>{t('dockPreferenceHint')}</p>
-      {writable ? null : <p className={css.bodyText}>{t('dockPreferenceReadOnly')}</p>}
-      {error === undefined ? null : <p className={css.bodyError}>{t('dockPreferenceSaveFailed', { message: error })}</p>}
+      <p className={css.bodyText}>{hint}</p>
+      {writable ? null : <p className={css.bodyText}>{readOnly}</p>}
+      {error === undefined ? null : <p className={css.bodyError}>{failedText(error)}</p>}
     </div>
   )
 }
@@ -510,6 +600,18 @@ export function CodeBuddyPluginCard({ t }: CodeBuddyPluginCardProps) {
 
               {tab === 'accounts' ? (
                 <div role="tabpanel">
+                  {/*
+                    Leads the panel because it governs the button each account
+                    card carries: with it on, the daily grant is claimed by the
+                    Host and the button becomes a manual nudge rather than the
+                    only way to get it.
+                  */}
+                  <AutoCheckInPreference
+                    value={status.status === 'error' ? undefined : status.autoCheckIn}
+                    writable={status.status !== 'error' && status.autoCheckInWritable === true}
+                    onSaved={() => { void refresh() }}
+                    t={t}
+                  />
                   <AccountCards
                     accounts={accounts}
                     onChanged={handleChanged}

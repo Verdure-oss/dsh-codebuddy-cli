@@ -797,6 +797,16 @@ interface Config {
    * be turned off from the plugin's own settings card.
    */
   showDockOnOtherProviders?: boolean;
+  /**
+   * Whether the daily check-in runs on its own.
+   *
+   * The CN site grants credits once per calendar day and the card has always
+   * exposed that as a button, which means the grant is missed on any day the
+   * user forgets. Default true: the call is idempotent upstream, costs one
+   * request per account per day, and a missed grant is unrecoverable, so
+   * "automatic" is the better default and the switch exists to turn it off.
+   */
+  autoCheckIn?: boolean;
 }
 /**
  * The plugin's configuration schema.

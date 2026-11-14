@@ -20,6 +20,7 @@ import { AccountStore } from './account-store.ts'
 import { startOAuthLogin, pollOAuthLogin } from './oauth.ts'
 import { ensureClientIdentity } from './upstream.ts'
 import { installSettingsSectionCompat, resolveSettingsNamespaceCompat } from './settings-compat.ts'
+import { CheckInState, checkInAccountKey, localDateKey, startAutoCheckIn } from './check-in-scheduler.ts'
 
 export { CODEBUDDY_PROVIDER, CODEBUDDY_STREAM_IDLE_TIMEOUT_MS, createCodeBuddyAdapter, type CodeBuddyAdapter } from './adapter.ts'
 export { createCodeBuddyShim, type CodeBuddyShim } from './shim.ts'
@@ -144,6 +145,16 @@ export interface Config {
    * be turned off from the plugin's own settings card.
    */
   showDockOnOtherProviders?: boolean
+  /**
+   * Whether the daily check-in runs on its own.
+   *
+   * The CN site grants credits once per calendar day and the card has always
+   * exposed that as a button, which means the grant is missed on any day the
+   * user forgets. Default true: the call is idempotent upstream, costs one
+   * request per account per day, and a missed grant is unrecoverable, so
+   * "automatic" is the better default and the switch exists to turn it off.
+   */
+  autoCheckIn?: boolean
 }
 
 /**
@@ -193,6 +204,10 @@ export const Config: z<Config> = z.object({
   enabledModels: z.array(z.string()).description('Model ids offered in the model pickers (empty means every model)').volatile(),
   showDockOnOtherProviders: z.boolean()
     .description('Keep the composer credit line visible while another provider (not CodeBuddy) is selected')
+    .default(true)
+    .volatile(),
+  autoCheckIn: z.boolean()
+    .description('Check in automatically every day instead of pressing the card\'s button')
     .default(true)
     .volatile(),
 }) as unknown as z<Config>
@@ -261,6 +276,98 @@ export function apply(ctx: Context, rawConfig: Config): void {
     return true
   }
 
+  /**
+   * Whether the daily check-in runs on its own.
+   *
+   * Absent means "on": the upstream call is idempotent, a missed day is
+   * unrecoverable, and the switch exists so an operator can opt out — not so a
+   * default install silently skips the grant.
+   */
+  const autoCheckIn = (): boolean | undefined => current().autoCheckIn
+
+  const setAutoCheckIn = async (value: boolean): Promise<boolean> => {
+    const settings = ctx.get('settings')
+    if (settings === undefined) return false
+    await settings.update(settingsCompatNamespace(ctx), { autoCheckIn: value })
+    return true
+  }
+
+  // Automatic daily check-in.
+  //
+  // The card's button still works and still records its own result; this timer
+  // is the same call made on a schedule, so a day nobody pressed the button is
+  // still claimed. Both paths share one state document, which is why a manual
+  // press and a scheduler tick never double-claim: whichever runs first settles
+  // the date, and the other short-circuits on the record.
+  //
+  // Candidates are the stored accounts plus — when none is stored — the
+  // credential the plugin is already serving, so an untouched install that
+  // follows the CodeBuddy CLI's own sign-in is covered too.
+  const checkInState = new CheckInState()
+  const autoCheckInEnabled = (): boolean => current().autoCheckIn !== false
+  ctx.effect(() => startAutoCheckIn({
+    state: checkInState,
+    logger: { warn: message => ctx.logger.warn(`dsh-codebuddy-cli: ${message}`) },
+    candidates: async () => {
+      // A disabled switch means "do nothing at all", checked per run so a live
+      // settings edit applies to the next tick without a restart.
+      if (!autoCheckInEnabled()) return []
+      const summaries = await accountStore.summaries()
+      if (summaries.length === 0) {
+        // No stored account: check in whatever credential the plugin serves,
+        // which is the CLI's own sign-in on an untouched install.
+        return [{
+          key: checkInAccountKey({ uid: '' }),
+          resolve: async () => {
+            const credential = await store.current()
+            if (credential === undefined) return undefined
+            return await store.resolve()
+          },
+        }]
+      }
+      return summaries.map(summary => ({
+        key: checkInAccountKey({ uid: summary.uid }, summary.id),
+        resolve: async () => {
+          const credential = await accountStore.credentialFor(summary.id)
+          if (credential === undefined) return undefined
+          // A stored token may have expired overnight; reuse the store's own
+          // refresh-and-persist path rather than hand-rolling one here.
+          if (credential.expiresAtMs > Date.now() + 5 * 60 * 1000) return credential
+          const outcome = await client.refreshToken(credential)
+          const refreshed = {
+            ...credential,
+            accessToken: outcome.accessToken,
+            ...outcome.refreshToken === undefined ? {} : { refreshToken: outcome.refreshToken },
+            expiresAtMs: outcome.expiresInSec !== undefined
+              ? Date.now() + outcome.expiresInSec * 1000
+              : credential.expiresAtMs,
+          }
+          await accountStore.updateTokens(summary.id, {
+            accessToken: refreshed.accessToken,
+            ...outcome.refreshToken !== undefined ? { refreshToken: outcome.refreshToken } : {},
+            expiresAtMs: refreshed.expiresAtMs,
+            ...outcome.refreshExpiresInSec !== undefined
+              ? { refreshExpiresAtMs: Date.now() + outcome.refreshExpiresInSec * 1000 }
+              : {},
+            ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
+          })
+          return refreshed
+        },
+      }))
+    },
+    checkIn: credential => client.checkIn(credential),
+    // Mirror the result into the account store so the card's "checked in
+    // today" chip reflects an automatic check-in exactly as a manual one.
+    onRecorded: async (key, outcome) => {
+      if (!key.startsWith('uid:') && !key.startsWith('id:')) return
+      const summaries = await accountStore.summaries()
+      const match = summaries.find(summary =>
+        checkInAccountKey({ uid: summary.uid }, summary.id) === key)
+      if (match === undefined) return
+      await accountStore.recordCheckIn(match.id, localDateKey(), outcome.status)
+    },
+  }), 'dsh-codebuddy-cli: automatic daily check-in')
+
   // Same-origin status route backing the Plugin-configuration card; the
   // webServer service is optional (a headless profile serves no browser).
   ctx.inject(['webServer'], webCtx => registerCodeBuddyStatusRoute(webCtx, {
@@ -271,6 +378,8 @@ export function apply(ctx: Context, rawConfig: Config): void {
     setEnabledModels,
     showDockOnOtherProviders,
     setShowDockOnOtherProviders,
+    autoCheckIn,
+    setAutoCheckIn,
     settingsWritable: () => ctx.get('settings') !== undefined,
     checkIn: credential => client.checkIn(credential),
     refreshToken: credential => client.refreshToken(credential),

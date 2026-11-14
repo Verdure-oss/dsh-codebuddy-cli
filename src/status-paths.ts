@@ -25,6 +25,15 @@ export const CODEBUDDY_MODELS_PATH = '/plugins/dsh-codebuddy-cli/enabled-models'
 export const CODEBUDDY_DOCK_PREFERENCE_PATH = '/plugins/dsh-codebuddy-cli/dock-preference'
 
 /**
+ * Plugin-owned write endpoint for the automatic daily check-in switch.
+ *
+ * Like the dock preference this is a settings write made from the card's own
+ * surface (the generated form has no toggle for it), so it carries the same
+ * loopback/Origin/JSON gates.
+ */
+export const CODEBUDDY_AUTO_CHECKIN_PREFERENCE_PATH = '/plugins/dsh-codebuddy-cli/check-in-preference'
+
+/**
  * Plugin-owned daily check-in endpoint.
  *
  * The card's check-in button POSTs here; the host half forwards the request
@@ -362,6 +371,13 @@ export type CodeBuddyWebStatus =
     showDockOnOtherProviders?: boolean
     /** Whether the Host can persist `showDockOnOtherProviders`. */
     showDockOnOtherProvidersWritable?: boolean
+    /**
+     * Whether the daily check-in runs on its own. Absent means the plugin's
+     * default (on), so a card talking to an older Host keeps reading it as on.
+     */
+    autoCheckIn?: boolean
+    /** Whether the Host can persist `autoCheckIn`. */
+    autoCheckInWritable?: boolean
   }
   | {
     status: 'signed-in'
@@ -383,5 +399,9 @@ export type CodeBuddyWebStatus =
     showDockOnOtherProviders?: boolean
     /** See the signed-out variant: whether that preference can be saved. */
     showDockOnOtherProvidersWritable?: boolean
+    /** See the signed-out variant: whether the daily check-in runs on its own. */
+    autoCheckIn?: boolean
+    /** See the signed-out variant: whether that preference can be saved. */
+    autoCheckInWritable?: boolean
     }
   | { status: 'error'; message: string }
