@@ -485,6 +485,72 @@ export function apply(ctx: Context, rawConfig: Config): void {
           )
         }
       })()
+
+      /**
+       * Refresh the model catalog on a timer, not just once at startup.
+       *
+       * The original fetch ran a single time: a transient failure at boot — a
+       * network blip, a token mid-refresh, a gateway hiccup — left the plugin
+       * serving the static fallback list for the lifetime of the process. The
+       * upstream roster changes under the user's feet (v4-flash left the `cli`
+       * agent, v4.1-flash and the Hy4 family arrived) and only a refresh picks
+       * it up, so the one-shot design made a five-second outage look like a
+       * permanently missing model.
+       *
+       * The timer stops once a fetch succeeds and the catalog already matches
+       * it, so a settled install costs nothing; any fetch failure restarts the
+       * poll. The interval is deliberately longer than the auto check-in's: a
+       * stale roster for a few minutes is invisible, while a wrong one is only
+       * fixed when the upstream actually changes.
+       */
+      void (async () => {
+        // Bootstrap: keep trying the first fetch until it lands. A failed boot
+        // fetch previously ended the story; here it only delays it.
+        while (!stopped) {
+          try {
+            const credential = await store.resolve()
+            const models = await client.fetchModels(credential)
+            if (stopped) return
+            catalog.set([...models])
+            invalidate?.()
+            ctx.logger.info(
+              `dsh-codebuddy-cli: model catalog refreshed (${String(models.length)} models)`,
+            )
+            break
+          } catch (error: unknown) {
+            ctx.logger.warn(
+              'dsh-codebuddy-cli: model catalog fetch failed; retrying in 60s (serving the static fallback list meanwhile)',
+              error,
+            )
+            await new Promise(resolve => setTimeout(resolve, 60_000))
+          }
+        }
+        // Steady state: re-poll so roster changes and billing metadata reach the
+        // pickers without a restart. A poll that yields the same ids as the
+        // live catalog skips the set() + invalidate churn.
+        const pollMs = 10 * 60 * 1000
+        while (!stopped) {
+          await new Promise(resolve => setTimeout(resolve, pollMs))
+          if (stopped) return
+          try {
+            const credential = await store.resolve()
+            const models = await client.fetchModels(credential)
+            if (stopped) return
+            const known = new Set(catalog.current().map(entry => entry.id))
+            const fresh = models.length > 0 && (models.length !== known.size || models.some(m => !known.has(m.id)))
+            if (fresh) {
+              catalog.set([...models])
+              invalidate?.()
+              ctx.logger.info(
+                `dsh-codebuddy-cli: model catalog updated (${String(models.length)} models)`,
+              )
+            }
+          } catch (error: unknown) {
+            // Keep the previous roster; the next poll retries.
+            ctx.logger.warn('dsh-codebuddy-cli: model catalog poll failed; keeping the current list', error)
+          }
+        }
+      })()
     })
     .catch((error: unknown) => {
       ctx.logger.error('dsh-codebuddy-cli: loopback endpoint failed to start; provider not registered', error)
