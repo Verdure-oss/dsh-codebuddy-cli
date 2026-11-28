@@ -65,8 +65,9 @@ maybe('built client bundle slot + icon contract', () => {
   it('labels the tab, so the strip never shows an unlabelled blank tab', () => {
     // The slot contract documents `label` as the registrant-localized tab text.
     // It resolves the short `tabLabel` key (the tab shares a row with the
-    // host's own tabs), not the full card title.
-    expect(bundle).toMatch(/label:\s*\(\)\s*=>\s*t\("tabLabel"\)/)
+    // host's own tabs), not the full card title. The bound translator is held
+    // in a local so every surface shares one binding, hence `translate`.
+    expect(bundle).toMatch(/label:\s*\(\)\s*=>\s*(?:t|translate)\("tabLabel"\)/)
   })
 
   it('does not import the retired size-suffixed icon name', () => {

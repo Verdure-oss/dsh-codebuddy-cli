@@ -185,7 +185,23 @@ export function reasoningFields(info: CodeBuddyModelInfo): { reasoning: boolean;
     ? STANDARD_EFFORTS
     : declared
   const map: Record<ModelThinkingLevel, string | null> = {
-    off: reasoning.canDisableThinking === true ? 'off' : null,
+    // Always null: "off" is expressed by OMITTING the field, never by a value.
+    //
+    // pi-ai reads this map to decide what to send: a `null` entry drops the
+    // field, while a *string* entry is transmitted verbatim. CodeBuddy's ladder
+    // has no `off` spelling — the wire vocabulary is exactly `low…max` — so
+    // mapping `off` to the string `'off'` (which this plugin did while
+    // `canDisableThinking === true`) sent `reasoning_effort: "off"` on every
+    // Default selection. Measured against the live endpoint: `glm-5.3` happens
+    // to tolerate it, while `deepseek-v4.1-flash` and `deepseek-v4-pro` reject
+    // the whole request with `11133 the request parameters were rejected by the
+    // model provider`. Leaving `off` as `null` is what makes Default work: no
+    // effort field is sent and the model applies its own default.
+    //
+    // `canDisableThinking` describes what the model can do, not a wire token;
+    // it therefore gates nothing here. The effort selector still hides levels a
+    // model does not declare, because those map to `null` below.
+    off: null,
     // `minimal` is not in the upstream effort vocabulary (EFFORT_VALUES), so
     // no declared set can ever contain it.
     minimal: null,

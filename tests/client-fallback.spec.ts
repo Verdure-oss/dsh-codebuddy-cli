@@ -1,64 +1,81 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 
 /**
- * The client entry degrades a slot-API breaking change (the rc.6→rc.7
- * `id`→`key` rename that caused the red "Failed to load plugins" banner)
- * to a console.error, so the host provider keeps working without a banner.
+ * The client entry must degrade every registration failure to a console.error
+ * and keep the other surfaces alive.
  *
- * We cannot import the real client entry (it pulls browser-only DSH client
- * packages); instead we replicate the exact try/catch shape from
- * `src/client/index.tsx` and assert it swallows a simulated throw.
+ * Two failure modes matter, and they are different:
  *
- * DRIFT WARNING: the `apply()` below is a manual mirror of the real
- * `apply()` in `src/client/index.tsx` (see the NOTE on that function). It is
- * NOT the product code, so this test only proves the fallback idea works — it
- * cannot detect a regression in the real entry. If you change the real
- * `apply()`'s guarded body or its `console.error` message, update the mirror
- * here too; a mismatch between the two is invisible to this test.
+ * 1. **A registration throws.** A renamed slot API (the rc.6→rc.7 `id`→`key`
+ *    rename), or a host that declares a slot with an incompatible contract,
+ *    throws inside `apply()`. With one shared `try` around every surface the
+ *    first throw skipped all the later registrations, so a single broken
+ *    surface silently removed the others.
+ * 2. **A slot is never declared.** `ctx.slots.inject` waits for the declaration;
+ *    when a deployment disables the package that declares a slot the callback
+ *    never runs — that is correct behaviour, not an error, and nothing can be
+ *    logged for it. This is why several surfaces are registered at once.
+ *
+ * The real `apply()` cannot be imported here (it pulls browser-only DSH client
+ * packages), so this test asserts the *shape* of the source rather than running
+ * it: every surface is registered through the `attempt` helper, and the helper
+ * is the only place a `try` wraps registration.
  */
-describe('client card fallback', () => {
-  it('swallows a slot registration failure instead of throwing', () => {
-    const errors: unknown[] = []
-    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args) })
+const sourcePath = fileURLToPath(new URL('../src/client/index.tsx', import.meta.url))
 
-    // Simulate a DSH loader that throws on ctx.slots.inject (the rc.7
-    // "requires options.key" error). Loose `any` on purpose: we only test
-    // the try/catch boundary, not the DSH client API types.
-    const fakeCtx: any = {
-      effect: () => {},
-      locale: { register: () => () => {}, bind: () => () => '' },
-      slots: {
-        inject: () => { throw new Error('keyed slot "settings.plugin.item" requires options.key') },
-      },
+describe('client registration isolation', () => {
+  const source = readFileSync(sourcePath, 'utf8')
+
+  it('routes every surface through the per-registration `attempt` helper', () => {
+    // Each surface is named in an `attempt('<surface>', ...)` call.
+    const surfaces = [
+      'plugins.bundle.config',
+      'settings.plugins.tab',
+      'settings.plugin.item',
+      'conversation.composer.dock',
+    ]
+    for (const surface of surfaces) {
+      expect(source).toContain(`attempt('${surface}'`)
     }
+  })
 
-    // Mirror of src/client/index.tsx apply() body.
-    function apply(ctx: any): void {
+  it('does not wrap all registrations in one shared try block', () => {
+    // The old shape was a single `try {` around the whole body. Its failure mode
+    // is invisible: one throw removes every later surface. Guard against a
+    // regression by requiring that the function body has no bare top-level try.
+    const applyStart = source.indexOf('export function apply(')
+    expect(applyStart).toBeGreaterThan(-1)
+    const body = source.slice(applyStart)
+    // The only `try` in `apply` may live inside the `attempt` helper.
+    const tryCount = (body.match(/\btry\s*\{/gu) ?? []).length
+    expect(tryCount).toBe(1)
+    // ...and that one is inside `attempt`.
+    const attemptStart = body.indexOf('const attempt =')
+    const tryIndex = body.indexOf('try {')
+    expect(attemptStart).toBeGreaterThan(-1)
+    expect(tryIndex).toBeGreaterThan(attemptStart)
+  })
+
+  it('continues after a throwing surface, which the helper guarantees', () => {
+    // Mirror of the helper's contract: a throw is caught, reported, and the
+    // caller moves on. Kept deliberately tiny so it cannot drift into testing
+    // the mirror instead of the real code (which the two tests above cover).
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const done: string[] = []
+    const attempt = (surface: string, register: () => void): void => {
       try {
-        const namespace = 'settings.codebuddy-cli'
-        ctx.effect(() => ctx.locale.register(namespace, { zh: {}, en: {} }), 'dsh-codebuddy-cli: settings copy')
-        const t = ctx.locale.bind(namespace)
-        ctx.slots.inject('settings.plugin.item', () => {
-          throw new Error('not reached')
-        })
-        ctx.slots.inject('conversation.composer.dock', () => {
-          throw new Error('not reached')
-        })
-        void t
-      } catch (error: unknown) {
-        console.error('[dsh-codebuddy-cli] client card failed to load (host provider unaffected):', error)
+        register()
+        done.push(surface)
+      } catch {
+        // swallowed by design
       }
     }
-
-    // Must not throw — the whole point of the fallback.
-    expect(() => apply(fakeCtx)).not.toThrow()
-
-    // The error is visible in the console for developers.
-    expect(errors).toHaveLength(1)
-    expect(String(errors[0])).toContain('client card failed to load')
-    expect(String(errors[0])).toContain('requires options.key')
-
-    spy.mockRestore()
+    attempt('first', () => { throw new Error('renamed slot API') })
+    attempt('second', () => {})
+    expect(done).toEqual(['second'])
+    vi.restoreAllMocks()
   })
 })

@@ -51,61 +51,95 @@ export const name = 'dsh-codebuddy-cli-client'
  * unreachable again.
  */
 export const PLUGIN_PACKAGE_NAME = 'dsh-codebuddy-cli'
+
 /**
- * Client services required by the Plugin configuration contribution.
+ * Client services this plugin consumes.
  *
- * DSH 0.1.2 removed `@deepseek-ai/dsh-client-runtime` (the package that used to
- * hold the browser `ClientContext` alias and the `slots` service). The services
- * this card relies on now come from narrower packages: the `slots` registry
- * moved to `@deepseek-ai/dsh-client-ui-renderer`, `locale` stayed in
- * `@deepseek-ai/dsh-client-locale`, and the `settings.plugin.item` slot is
- * declared by `@deepseek-ai/dsh-client-ui-settings-plugins`. All three are
- * named in the package's `dsh.client.inject` list, so cordis has activated
- * them before this plugin's fiber starts.
+ * This list declares **services** injected into `ctx`; it is NOT the same list
+ * as `package.json`'s `dsh.client.inject`, which declares which **packages** the
+ * module loader must load (to obtain the slot type declarations). A package can
+ * be loaded while its service is still absent from `ctx`, and reading an
+ * undeclared service throws.
+ *
+ * `slots` and `locale` are used by every surface below. `layout` is only needed
+ * by a sidebar panel; it is listed so a panel registration can rely on it, and a
+ * host that lacks the layout service simply never fires that injection.
  */
 export const inject = ['slots', 'locale']
 
 /**
- * Register card copy and the CodeBuddy card under Plugin configuration.
+ * Register the card under every surface the installed host might render.
  *
- * The entire body is wrapped so that a DSH slot-API breaking change (for
- * example the rc.6→rc.7 `id`→`key` / `order`→`priority` rename) degrades
- * to a `console.error` instead of throwing into the DSH loader and raising
- * the red "Failed to load plugins" banner. The host provider keeps working:
- * the `codebuddy` model channel is unaffected, and `dsh-codebuddy-cli
- * status` reports host health via the heartbeat file.
+ * One bundle has to serve several host generations, and the surfaces moved
+ * around between them:
  *
- * NOTE: the try/catch boundary of this function is mirrored (duplicated) in
- * `tests/client-fallback.spec.ts`, because the real client entry imports
- * browser-only DSH packages that cannot load in the Node test environment.
- * That test therefore does not import this function — it replicates its
- * shape. If you change the guarded body or the `console.error` message here,
- * update the mirrored `apply()` in that spec too, or the fallback test will
- * silently diverge from this real implementation.
+ * - `plugins.bundle.config` — DSH 0.2.1-rc.5+, the sidebar's Plugins page. This
+ *   is the surface the current host renders.
+ * - `settings.plugins.tab` — 0.1.7 through 0.2.1-rc.4, the Settings section's
+ *   tab strip.
+ * - `settings.plugin.item` — pre-0.1.7 alias, kept for older hosts.
+ * - `conversation.composer.dock` — the composer credit line, on every
+ *   generation that has a composer.
+ *
+ * Each registration is attempted independently. A shared `try` around all of
+ * them looks equivalent but is not: one surface throwing (a renamed slot API, a
+ * host that declares a slot with an incompatible contract) would skip every
+ * later registration, so a single broken surface silently removed the others.
+ * `ctx.slots.inject` is also a *wait-for-declaration* call — if the package that
+ * declares a slot is disabled in a deployment, the callback never runs at all
+ * and nothing is logged. Per-surface isolation plus a console note is the only
+ * way an operator can tell "surface absent" from "surface broken".
  */
 export function apply(ctx: ClientContext): void {
-  try {
-    const namespace = 'settings.codebuddy-cli'
+  const namespace = 'settings.codebuddy-cli'
+
+  /** Run one registration, reporting its failure without affecting the others. */
+  const attempt = (surface: string, register: () => void): void => {
+    try {
+      register()
+    } catch (error: unknown) {
+      // Degrade silently on the page: the host provider still serves models.
+      // Developers see the cause in the browser console; users see no banner.
+      console.error(`[dsh-codebuddy-cli] could not register ${surface} (host provider unaffected):`, error)
+    }
+  }
+
+  attempt('locale copy', () => {
     ctx.effect(() => ctx.locale.register(namespace, { zh, en }), 'dsh-codebuddy-cli: settings copy')
-    const t = ctx.locale.bind(namespace) as CodeBuddyPluginCardInjected['t']
-    // The Plugin configuration page renders `settings.plugins.tab`; DSH 0.1.7
-    // renamed the surface from `settings.plugin.item`, and nothing consumes that
-    // older name any more — a card registered only there is never rendered. One
-    // bundle therefore registers under both: a host that does not know a name
-    // simply never renders it, so old and new hosts each pick up exactly one.
+  })
+
+  // Every surface needs the bound translator. A failure here is fatal to all of
+  // them, but it is reported rather than thrown so the loader keeps the bundle.
+  let t: CodeBuddyPluginCardInjected['t'] | undefined
+  attempt('locale binding', () => {
+    t = ctx.locale.bind(namespace) as CodeBuddyPluginCardInjected['t']
+  })
+  if (t === undefined) return
+  const translate = t
+
+  attempt('plugins.bundle.config', () => {
+    ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+      name: 'plugins.bundle.config',
+      key: PLUGIN_PACKAGE_NAME,
+      locale: namespace,
+      inject: (): CodeBuddyPluginCardInjected => ({ t: translate }),
+    }, CodeBuddyPluginCard))
+  })
+
+  attempt('settings.plugins.tab', () => {
     ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
       name: 'settings.plugins.tab',
       id: 'codebuddy-cli',
       order: 30,
       // The slot contract documents `label` as the registrant-localized tab
-      // text; without it the tab strip renders an unlabelled blank tab. The tab
-      // shares its row with the host's own tabs, so it uses the short product
-      // name rather than the full card title.
-      label: () => t('tabLabel'),
+      // text; without it the tab strip renders an unlabelled blank tab.
+      label: () => translate('tabLabel'),
       locale: namespace,
-      inject: (): CodeBuddyPluginCardInjected => ({ t }),
+      inject: (): CodeBuddyPluginCardInjected => ({ t: translate }),
     }, CodeBuddyPluginCard))
+  })
 
+  attempt('settings.plugin.item', () => {
     // Legacy alias for pre-0.1.7 hosts. The installed slot types describe the
     // current generation only, so the older name needs the cast below; the call
     // is a no-op on any host that no longer declares the slot.
@@ -119,15 +153,16 @@ export function apply(ctx: ClientContext): void {
       id: 'codebuddy-cli',
       order: 30,
       locale: namespace,
-      inject: (): CodeBuddyPluginCardInjected => ({ t }),
+      inject: (): CodeBuddyPluginCardInjected => ({ t: translate }),
     } as never, CodeBuddyPluginCard))
+  })
+
+  attempt('conversation.composer.dock', () => {
     // The composer credit line rides the same locale namespace (its keys are a
     // subset) and the session-scoped `conversation.composer.dock` list slot —
     // the slot the host's own stats strip occupies, so the credit figure sits
-    // directly under the input box beside the token statistics. A dock
-    // registration failure must not take the settings card down: it degrades
-    // through the same catch, and the card stays the last-man-standing surface.
-    const creditT = t as unknown as CodeBuddyCreditDockInjected['t']
+    // directly under the input box beside the token statistics.
+    const creditT = translate as unknown as CodeBuddyCreditDockInjected['t']
     ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
       name: 'conversation.composer.dock',
       id: 'codebuddy-credits',
@@ -135,26 +170,5 @@ export function apply(ctx: ClientContext): void {
       locale: namespace,
       inject: (): CodeBuddyCreditDockInjected => ({ t: creditT }),
     }, CodeBuddyCreditDock))
-
-    // DSH 0.2.1-rc.5 moved a plugin's configuration out of Settings: the
-    // sidebar's Plugins page renders each bundle's own page and reserves
-    // `plugins.bundle.config` for content the bundle itself contributes. The
-    // page keys that slot by the bundle's package name and passes
-    // `{ view: 'page' }`, so the card mounts between the bundle's description
-    // and its row list — exactly where the Settings tab used to put it.
-    //
-    // Without this registration the card is unreachable on rc.5: its old home
-    // (`settings.plugins.tab`) still exists as a slot but the Settings section
-    // no longer renders a tab per plugin, so nothing consumes it.
-    ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
-      name: 'plugins.bundle.config',
-      key: PLUGIN_PACKAGE_NAME,
-      locale: namespace,
-      inject: (): CodeBuddyPluginCardInjected => ({ t }),
-    }, CodeBuddyPluginCard))
-  } catch (error: unknown) {
-    // Degrade silently on the page: the host provider still serves models.
-    // Developers see the full cause in the browser console; users see no banner.
-    console.error('[dsh-codebuddy-cli] client card failed to load (host provider unaffected):', error)
-  }
+  })
 }

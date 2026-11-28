@@ -125,14 +125,30 @@ export function createCodeBuddyShim(options: CodeBuddyShimOptions): CodeBuddyShi
    * advisory everywhere else in this plugin, so an unlisted id keeps only the
    * vocabulary check rather than having its effort silently removed.
    */
+  /**
+   * The reasoning levels the body's own model accepts, read from the live
+   * catalog so a level inherited from another model or provider (pi-ai
+   * forwards unknown levels verbatim) is dropped here instead of killing the
+   * turn with an upstream `11133`/`11150`.
+   *
+   * `off` is deliberately NOT in this vocabulary even when the model reports
+   * `canDisableThinking`: the upstream has no `off` spelling, and turning
+   * thinking off is expressed by omitting `reasoning_effort` entirely (which is
+   * why `reasoningFields` maps the level to `null`). A body that still carries
+   * `"off"` — an older adapter, a hand-written client — is therefore dropped
+   * here rather than forwarded into a rejection.
+   *
+   * A model the catalog does not list returns undefined: catalog membership is
+   * advisory everywhere else in this plugin, so an unlisted id keeps only the
+   * vocabulary check rather than having its effort silently removed.
+   */
   const effortPolicy = (): ((model: string) => readonly string[] | undefined) => modelId => {
     const info = catalog.current().find(entry => entry.id === modelId)
     if (info === undefined) return undefined
     const reasoning = info.reasoning
     if (reasoning === undefined || reasoning.supports !== true) return []
     const declared = reasoning.supportedEfforts
-    const ladder = declared !== undefined && declared.length > 0 ? declared : CODEBUDDY_EFFORT_VALUES
-    return reasoning.canDisableThinking === true ? [...ladder, 'off'] : [...ladder]
+    return declared !== undefined && declared.length > 0 ? [...declared] : [...CODEBUDDY_EFFORT_VALUES]
   }
 
   /** Constant-time bearer check; absent or mismatched bearers are rejected. */

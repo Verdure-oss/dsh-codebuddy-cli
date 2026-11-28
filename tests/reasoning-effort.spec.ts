@@ -66,13 +66,17 @@ describe('reasoningFields', () => {
   })
 
   it('offers exactly the declared set when the row declares one', () => {
+    // `off` is NOT part of the offer even though the row reports
+    // canDisableThinking: turning thinking off is expressed by omitting
+    // `reasoning_effort`, and a literal "off" is a wire value the upstream
+    // rejects on some models. See `reasoningFields` for the measurements.
     expect(offeredEfforts({
       supports: true,
       onlyReasoning: true,
       supportedEfforts: ['low', 'high', 'max'],
       defaultEffort: 'high',
       canDisableThinking: true,
-    })).toEqual(['high', 'low', 'max', 'off'])
+    })).toEqual(['high', 'low', 'max'])
   })
 
   it('falls back to the standard ladder for an empty declared set', () => {
@@ -84,7 +88,11 @@ describe('reasoningFields', () => {
     })).toEqual(['high', 'low', 'max', 'medium', 'xhigh'])
   })
 
-  it('offers off only when the model reports thinking can be disabled', () => {
+  it('never offers off, whatever canDisableThinking says', () => {
+    // Measured against the live endpoint: `reasoning_effort: "off"` is rejected
+    // by deepseek-v4.1-flash and deepseek-v4-pro (11133), so the level must not
+    // be offered at all. `canDisableThinking` describes a model capability, not
+    // a value this wire accepts.
     expect(offeredEfforts({
       supports: true,
       onlyReasoning: true,
@@ -97,7 +105,7 @@ describe('reasoningFields', () => {
       onlyReasoning: true,
       supportedEfforts: ['high'],
       canDisableThinking: true,
-    })).toEqual(['high', 'off'])
+    })).toEqual(['high'])
   })
 
   it('never offers minimal, which is outside the upstream vocabulary', () => {

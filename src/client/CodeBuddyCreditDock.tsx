@@ -58,6 +58,25 @@ export type CodeBuddyCreditDockProps = {
 
 const REFRESH_INTERVAL_MS = 60_000
 
+/**
+ * The dock row's own box.
+ *
+ * This element serves two purposes and they conflict if conflated:
+ *
+ * 1. it is the **positioning parent** for the details panel, which is
+ *    `position: absolute; bottom: calc(100% + 8px)` — i.e. it opens *above*
+ *    this box;
+ * 2. its text should truncate with an ellipsis on a narrow viewport.
+ *
+ * Putting `overflow: hidden` here for (2) makes (1) impossible: an ancestor that
+ * clips overflow removes the whole panel, which is laid out entirely outside
+ * this box. The panel was rendered, sized, and never painted a single pixel, so
+ * clicking the credit line appeared to do nothing.
+ *
+ * Clipping therefore moves to {@link lineStyle}, the inline text node, where the
+ * ellipsis is what actually needs it. The root keeps `position: relative` (the
+ * panel's containing block) and nothing else.
+ */
 const rootStyle: CSSProperties = {
   position: 'relative',
   display: 'block',
@@ -70,6 +89,11 @@ const rootStyle: CSSProperties = {
   fontSize: 'var(--dsh-content-font-size-secondary, 13px)',
   lineHeight: '18px',
   color: 'var(--dsw-alias-label-tertiary)',
+}
+
+/** The one-line text: this is where truncation belongs. */
+const lineStyle: CSSProperties = {
+  display: 'block',
   whiteSpace: 'nowrap',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -350,12 +374,12 @@ function CreditDockBody({ selection, codeBuddy, useSession, t }: {
   const panelAvailable = credits !== null
 
   if (!panelAvailable) {
-    return <div ref={rootRef} style={rootStyle}><span>{lineText}</span></div>
+    return <div ref={rootRef} style={rootStyle}><span style={lineStyle}>{lineText}</span></div>
   }
 
   return (
     <div ref={rootRef} style={rootStyle}>
-      <button type="button" style={triggerStyle} aria-haspopup="dialog" aria-expanded={open}
+      <button type="button" style={{ ...triggerStyle, ...lineStyle }} aria-haspopup="dialog" aria-expanded={open}
         aria-label={t('creditPanelAria')} onClick={() => { setOpen(!open) }}>
         {lineText}
       </button>

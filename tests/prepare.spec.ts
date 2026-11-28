@@ -74,15 +74,75 @@ describe('prepareChatBody', () => {
 
   it('drops a level the selected model does not accept', () => {
     const policy = (model: string): readonly string[] | undefined =>
-      model === 'glm-5.3' ? ['low', 'high', 'xhigh', 'off'] : undefined
+      model === 'glm-5.3' ? ['low', 'high', 'xhigh'] : undefined
     const dropped = JSON.parse(prepareChatBody(JSON.stringify({
       model: 'glm-5.3', messages: [], reasoning_effort: 'max',
     }), policy))
     expect('reasoning_effort' in dropped).toBe(false)
     const kept = JSON.parse(prepareChatBody(JSON.stringify({
-      model: 'glm-5.3', messages: [], reasoning_effort: 'off',
+      model: 'glm-5.3', messages: [], reasoning_effort: 'high',
     }), policy))
-    expect(kept['reasoning_effort']).toBe('off')
+    expect(kept['reasoning_effort']).toBe('high')
+  })
+
+  it('drops `off` even when a policy would have accepted it', () => {
+    // `off` is outside the wire vocabulary: turning thinking off means omitting
+    // the field. Some models reject the literal token with 11133.
+    const permissive = (): readonly string[] | undefined => ['low', 'high', 'off']
+    const body = JSON.parse(prepareChatBody(JSON.stringify({
+      model: 'glm-5.3', messages: [], reasoning_effort: 'off',
+    }), permissive))
+    expect('reasoning_effort' in body).toBe(false)
+  })
+
+  it('flattens a tool-addition block to text instead of forwarding it (11101)', () => {
+    // DSH inserts this block after the tool registry changes — i.e. after every
+    // `dsh plugin add/remove`. The upstream answers
+    // `11101 unsupported content type at index 0: tool-addition` and the whole
+    // turn fails.
+    const body = JSON.parse(prepareChatBody(JSON.stringify({
+      model: 'deepseek-v4.1-flash',
+      messages: [
+        { role: 'developer', content: [{ type: 'tool-addition', toolName: 'browser_click' }] },
+        { role: 'user', content: 'hi' },
+      ],
+    })))
+    const messages = body['messages'] as { role: string, content: unknown }[]
+    // Role is irrelevant to this fix — the message carries no harness prompt, so
+    // it stays `system` (only DSH's own instruction text is demoted). What
+    // matters is that the opaque block no longer reaches the upstream.
+    expect(messages[0]!.content).toEqual([{ type: 'text', text: '[tool added: browser_click]' }])
+  })
+
+  it('keeps a tool-addition note readable even without a tool name', () => {
+    const body = JSON.parse(prepareChatBody(JSON.stringify({
+      model: 'm', messages: [{ role: 'system', content: [{ type: 'tool-addition' }] }],
+    })))
+    expect((body['messages'][0] as { content: { text: string }[] }).content[0]!.text).toBe('[tool added]')
+  })
+
+  it('flattens any unknown content block, so a new host block degrades to a note', () => {
+    const body = JSON.parse(prepareChatBody(JSON.stringify({
+      model: 'm',
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: 'look' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,x' } },
+        { type: 'future-widget', payload: 1 },
+      ] }],
+    })))
+    const content = (body['messages'][0] as { content: { type: string, text?: string }[] }).content
+    // Supported blocks are untouched.
+    expect(content[0]).toEqual({ type: 'text', text: 'look' })
+    expect(content[1]!.type).toBe('image_url')
+    // The unknown one becomes a note.
+    expect(content[2]).toEqual({ type: 'text', text: '[unsupported content: future-widget]' })
+  })
+
+  it('leaves a plain string content untouched', () => {
+    const body = JSON.parse(prepareChatBody(JSON.stringify({
+      model: 'm', messages: [{ role: 'user', content: 'plain' }],
+    })))
+    expect((body['messages'][0] as { content: unknown }).content).toBe('plain')
   })
 
   it('rewrites developer messages to system (upstream rejects developer)', () => {

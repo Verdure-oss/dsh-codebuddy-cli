@@ -102,7 +102,11 @@ describe('CodeBuddy Host settings integration', () => {
     expect(autoResolved.reasoning?.efforts.map(effort => effort.id).sort())
       .toEqual(['high', 'low', 'max', 'medium', 'xhigh'])
     const flashResolved = await ctx.llm.resolveModelInfo('codebuddy-cli', 'glm-5.3-flash')
-    expect(flashResolved.reasoning?.efforts.map(effort => effort.id).sort()).toEqual(['high', 'low', 'max', 'off'])
+    // No `off`: turning thinking off means omitting `reasoning_effort`, and the
+    // literal token is rejected by some models (deepseek-v4.1-flash,
+    // deepseek-v4-pro answer 11133). The selector therefore offers only wire
+    // values the upstream accepts.
+    expect(flashResolved.reasoning?.efforts.map(effort => effort.id).sort()).toEqual(['high', 'low', 'max'])
 
     // Image modalities follow the per-model catalog flag (fallback list here):
     // image-capable entries expose `image`, glm-5.1 stays text-only.
