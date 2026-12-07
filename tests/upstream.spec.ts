@@ -388,7 +388,10 @@ describe('CodeBuddyUpstreamClient.fetchUsage', () => {
     expect(stats.status).toBe('complete')
     expect(stats.summary.usageToday).toBeCloseTo(1.5)
     expect(stats.summary.usage7Days).toBeCloseTo(3.5)
-    expect(stats.summary.usageThisMonth).toBeGreaterThanOrEqual(8.5)
+    // The 10-day-old row may fall in the previous calendar month (any run in the
+    // first 10 days of a month), so the month total is asserted as a lower bound
+    // that today's row always satisfies rather than a fixed 8.5.
+    expect(stats.summary.usageThisMonth).toBeGreaterThanOrEqual(1.5)
     expect(stats.requests).toHaveLength(3)
     expect(stats.requests[0]!.requestId).toBe('r1')
     // Daily series is zero-filled across the whole window.

@@ -63,20 +63,56 @@ export class CodeBuddyCatalog {
 }
 
 /**
+ * What a stored selection means, given the catalog it is applied to.
+ *
+ * Three states are genuinely different and were previously collapsed into two
+ * (issue #18):
+ *
+ * - `unset` — nothing stored. Every model is offered, which is what an
+ *   untouched install expects.
+ * - `empty` — an explicit empty array. The user unchecked every row; serving the
+ *   whole roster keeps the composer usable, because an empty picker is worse
+ *   than ignoring the edit.
+ * - `stale` — ids are stored but **none** of them exists in the catalog any
+ *   more. The user did make a choice, so silently offering everything and
+ *   rendering every row checked reports a selection they never made.
+ */
+export type EnabledSelectionState = 'unset' | 'empty' | 'active' | 'stale'
+
+/**
+ * Classify a stored selection against the catalog it applies to.
+ *
+ * @param models - the full catalog.
+ * @param enabled - the stored allowlist, or undefined when none is stored.
+ * @returns the state, and the ids that no longer exist in the catalog.
+ */
+export function classifyEnabledModels(
+  models: readonly CodeBuddyModelInfo[],
+  enabled: readonly string[] | undefined,
+): { state: EnabledSelectionState, matched: readonly string[], missing: readonly string[] } {
+  if (enabled === undefined) return { state: 'unset', matched: [], missing: [] }
+  if (enabled.length === 0) return { state: 'empty', matched: [], missing: [] }
+  const known = new Set(models.map(model => model.id))
+  const matched = enabled.filter(id => known.has(id))
+  const missing = enabled.filter(id => !known.has(id))
+  return { state: matched.length === 0 ? 'stale' : 'active', matched, missing }
+}
+
+/**
  * Narrow a catalog to the user's enabled selection.
  *
  * The selection is an allowlist of model ids kept in this plugin's settings
- * section (`enabledModels`). Two states mean "everything": an absent list (the
- * out-of-the-box default, so an untouched install keeps serving the whole
- * roster) and an empty list (a user who unchecked every row did not intend to
- * empty their model picker — the composer would have nothing to select, which
- * is worse than ignoring the edit).
+ * section (`enabledModels`).
+ *
+ * **Only `unset` and `empty` mean "everything".** A selection whose ids all
+ * disappeared from the catalog (`stale`) is a real choice against a roster that
+ * moved, so it falls back to the default model rather than opening the picker:
+ * verifying every row would claim the user selected models they never did
+ * (issue #18). The card reports the stale ids separately so the operator can
+ * see what happened instead of being silently overridden.
  *
  * Ids in the selection that the catalog does not carry are ignored rather than
- * failing: the upstream roster changes under a stored selection, and a
- * retired id must not invalidate the rest of the list. If a selection matches
- * nothing at all, the whole catalog is served — the same reasoning as the empty
- * list, applied to a selection that has gone entirely stale.
+ * failing: a retired id must not invalidate the rest of the list.
  *
  * @param models - the full catalog as the upstream (or the fallback) describes it.
  * @param enabled - the allowlist of model ids, or undefined for no restriction.
@@ -86,8 +122,16 @@ export function filterEnabledModels(
   models: readonly CodeBuddyModelInfo[],
   enabled: readonly string[] | undefined,
 ): readonly CodeBuddyModelInfo[] {
-  if (enabled === undefined || enabled.length === 0) return models
-  const allow = new Set(enabled)
-  const kept = models.filter(model => allow.has(model.id))
-  return kept.length === 0 ? models : kept
+  const { state, matched } = classifyEnabledModels(models, enabled)
+  if (state === 'unset' || state === 'empty') return models
+  if (state === 'stale') {
+    // Keep exactly one offerable model so the composer never ends up with an
+    // empty picker: the catalog's own default (first entry) stands in until the
+    // operator re-picks. This is deliberately NOT the whole roster — that is
+    // the behaviour #18 reports.
+    const fallback = models[0]
+    return fallback === undefined ? [] : [fallback]
+  }
+  const allow = new Set(matched)
+  return models.filter(model => allow.has(model.id))
 }

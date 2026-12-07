@@ -15,7 +15,7 @@ import type { AccountStore, AccountSummary } from './account-store.ts'
 import type { CodeBuddyClientIdentity } from './client-identity.ts'
 import { normalizeCredits } from './upstream.ts'
 import { regionOf } from './upstream.ts'
-import { filterEnabledModels } from './catalog.ts'
+import { classifyEnabledModels, filterEnabledModels } from './catalog.ts'
 import type { CodeBuddyModelInfo } from './catalog.ts'
 import { hostIsLoopback, originIsLoopback } from './loopback.ts'
 import { generateAccountId, parseOAuthRegion } from './oauth.ts'
@@ -223,7 +223,9 @@ function selectionOf(
   writable: boolean,
 ): CodeBuddyWebModelSelection | undefined {
   if (models.length === 0) return undefined
-  const offered = new Set(filterEnabledModels(models, enabled).map(model => model.id))
+  const { state, missing } = classifyEnabledModels(models, enabled)
+  const offeredModels = filterEnabledModels(models, enabled)
+  const offered = new Set(offeredModels.map(model => model.id))
   const choices: readonly CodeBuddyWebModelChoice[] = models.map(model => {
     const rate = normalizeCredits(model.billing?.credits)
     return {
@@ -235,7 +237,20 @@ function selectionOf(
       ...rate === undefined ? {} : { credits: rate },
     }
   })
-  return { choices, restricted: offered.size < models.length, writable }
+  // `restricted` answers "is the operator narrowed to a subset", which is true
+  // for both a live selection and a stale one (the host is offering only the
+  // default). The stale case additionally reports what went missing so the card
+  // can explain the drift instead of silently showing fewer rows (issue #18).
+  const restricted = state === 'active' || state === 'stale'
+    ? offered.size < models.length
+    : false
+  return {
+    choices,
+    restricted,
+    writable,
+    ...missing.length === 0 ? {} : { missing },
+    ...state === 'stale' ? { stale: true } : {},
+  }
 }
 
 /**

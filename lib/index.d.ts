@@ -595,17 +595,17 @@ declare class CodeBuddyCatalog {
  * Narrow a catalog to the user's enabled selection.
  *
  * The selection is an allowlist of model ids kept in this plugin's settings
- * section (`enabledModels`). Two states mean "everything": an absent list (the
- * out-of-the-box default, so an untouched install keeps serving the whole
- * roster) and an empty list (a user who unchecked every row did not intend to
- * empty their model picker — the composer would have nothing to select, which
- * is worse than ignoring the edit).
+ * section (`enabledModels`).
+ *
+ * **Only `unset` and `empty` mean "everything".** A selection whose ids all
+ * disappeared from the catalog (`stale`) is a real choice against a roster that
+ * moved, so it falls back to the default model rather than opening the picker:
+ * verifying every row would claim the user selected models they never did
+ * (issue #18). The card reports the stale ids separately so the operator can
+ * see what happened instead of being silently overridden.
  *
  * Ids in the selection that the catalog does not carry are ignored rather than
- * failing: the upstream roster changes under a stored selection, and a
- * retired id must not invalidate the rest of the list. If a selection matches
- * nothing at all, the whole catalog is served — the same reasoning as the empty
- * list, applied to a selection that has gone entirely stale.
+ * failing: a retired id must not invalidate the rest of the list.
  *
  * @param models - the full catalog as the upstream (or the fallback) describes it.
  * @param enabled - the allowlist of model ids, or undefined for no restriction.

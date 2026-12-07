@@ -204,11 +204,25 @@ function ModelSelection({ selection, onSaved, t }: {
   }
 
   const disabled = !selection.writable || saving
+  const missing = selection.missing ?? []
   return (
     <div className={css.quotaList}>
       <p className={css.bodyText} style={{ margin: 0 }}>
         {selection.restricted ? t('optionalModelsHint') : t('optionalModelsAllHint')}
       </p>
+      {/*
+        A stored selection that drifted from the catalog is reported rather than
+        silently resolved (issue #18). Without this the card either hid the
+        models the operator picked or — worse — showed every row checked, both
+        of which look like the card ignoring the saved choice.
+      */}
+      {missing.length === 0 ? null : (
+        <p className={css.bodyError} style={{ margin: 0 }}>
+          {selection.stale === true
+            ? t('optionalModelsStale', { ids: missing.join(', ') })
+            : t('optionalModelsMissing', { ids: missing.join(', ') })}
+        </p>
+      )}
       <div className={css.choiceList}>
         {selection.choices.map(choice => (
           <label

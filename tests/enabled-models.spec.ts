@@ -1,6 +1,6 @@
 import { createServer, request } from 'node:http'
 import { describe, expect, it, afterEach } from 'vitest'
-import { filterEnabledModels, FALLBACK_CODEBUDDY_MODELS } from '../src/catalog.ts'
+import { classifyEnabledModels, filterEnabledModels, FALLBACK_CODEBUDDY_MODELS } from '../src/catalog.ts'
 import type { CodeBuddyModelInfo } from '../src/catalog.ts'
 import type { CodeBuddyCredential } from '../src/auth.ts'
 import type { CodeBuddyCredentialStore } from '../src/auth.ts'
@@ -48,8 +48,24 @@ describe('filterEnabledModels', () => {
     expect(filterEnabledModels(CATALOG, ['auto', 'retired-model']).map(entry => entry.id)).toEqual(['auto'])
   })
 
-  it('falls back to the whole catalog when the selection has gone entirely stale', () => {
-    expect(filterEnabledModels(CATALOG, ['retired-a', 'retired-b'])).toEqual(CATALOG)
+  it('keeps one offerable model when the selection has gone entirely stale', () => {
+    // Issue #18: a stored selection whose ids all disappeared is a REAL choice
+    // against a roster that moved. Serving the whole catalog made every row
+    // render checked, claiming the user selected models they never did. The
+    // catalog default stands in so the composer still has something to offer.
+    const kept = filterEnabledModels(CATALOG, ['retired-a', 'retired-b'])
+    expect(kept).toHaveLength(1)
+    expect(kept[0]!.id).toBe(CATALOG[0]!.id)
+  })
+
+  it('classifies the three selection states distinctly', () => {
+    expect(classifyEnabledModels(CATALOG, undefined).state).toBe('unset')
+    expect(classifyEnabledModels(CATALOG, []).state).toBe('empty')
+    expect(classifyEnabledModels(CATALOG, ['glm-5.3']).state).toBe('active')
+    const stale = classifyEnabledModels(CATALOG, ['glm-5.3', 'retired-a'])
+    expect(stale.state).toBe('active')
+    expect(stale.missing).toEqual(['retired-a'])
+    expect(classifyEnabledModels(CATALOG, ['retired-a']).state).toBe('stale')
   })
 
   it('narrows the real fallback roster', () => {

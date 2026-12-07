@@ -181,6 +181,21 @@ export interface CodeBuddyWebModelSelection {
    * controls instead of failing the write.
    */
   readonly writable: boolean
+  /**
+   * Ids the stored selection names that the catalog does not carry.
+   *
+   * Reported so the card can explain itself instead of silently dropping them
+   * (issue #18). Non-empty means the operator's saved list has drifted from the
+   * upstream roster — usually a retired or renamed model id.
+   */
+  readonly missing?: readonly string[]
+  /**
+   * True when **every** stored id is missing, i.e. the selection no longer
+   * matches the catalog at all. The Host then offers only the catalog default
+   * rather than opening the picker to every model, which is what previously
+   * made unselected rows appear checked.
+   */
+  readonly stale?: boolean
 }
 
 /** Request body of the enabled-model write route. */
